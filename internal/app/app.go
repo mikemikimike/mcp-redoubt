@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/Oscarbol09/mcp-redoubt/internal/audit"
@@ -351,9 +352,9 @@ func buildRuntime(ctx context.Context, cfg config.Config, stderr io.Writer) (*ru
 		auditSink = audit.NewJSONLSink(auditFile, redactor.String)
 	}
 
-	var engine *guard.Engine
+	var engineTarget atomic.Pointer[guard.Engine]
 	up, err := connectUpstream(ctx, cfg, logger, func() {
-		if engine != nil {
+		if engine := engineTarget.Load(); engine != nil {
 			engine.InvalidateCatalog()
 		}
 	})
@@ -372,10 +373,11 @@ func buildRuntime(ctx context.Context, cfg config.Config, stderr io.Writer) (*ru
 		RequestsPerMinute: cfg.Idempotency.RequestsPerMinute,
 		Burst:             cfg.Idempotency.Burst,
 	})
-	engine = guard.NewEngine(up, verifier, eval, breaker, redactor, auditSink, guard.Options{
+	engine := guard.NewEngine(up, verifier, eval, breaker, redactor, auditSink, guard.Options{
 		MaxTools:           cfg.MaxTools,
 		IdempotencyApplyTo: cfg.Idempotency.ApplyTo,
 	})
+	engineTarget.Store(engine)
 
 	cleanup := func() {
 		_ = up.Close()

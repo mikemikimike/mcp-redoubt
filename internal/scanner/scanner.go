@@ -36,6 +36,14 @@ var injectionPatterns = []*regexp.Regexp{
 // ScanCatalog inspects a tool catalog for hidden Unicode smuggling, directive injection, and bloat.
 func ScanCatalog(tools []envelope.ToolDef, maxTools int) []Finding {
 	var findings []Finding
+	if err := envelope.ValidateToolNames(tools); err != nil {
+		findings = append(findings, Finding{
+			ToolName: "*",
+			Severity: SeverityHigh,
+			RuleID:   "MCP-SCAN-NAME",
+			Message:  err.Error(),
+		})
+	}
 	if maxTools > 0 && len(tools) > maxTools {
 		findings = append(findings, Finding{
 			ToolName: "*",

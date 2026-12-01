@@ -33,6 +33,9 @@ type IdempotencyRecord struct {
 type Store interface {
 	GetPin(toolName string) (string, bool, error)
 	PutPin(toolName, hash string) error
+	// PutPinIfAbsent returns the current hash and whether this call inserted it.
+	// An existing pin is never overwritten, even by a conflicting hash.
+	PutPinIfAbsent(toolName, hash string) (existing string, inserted bool, err error)
 	ListPins() (map[string]string, error)
 	DeletePin(toolName string) error
 
@@ -69,6 +72,16 @@ func (m *MemoryStore) PutPin(toolName, hash string) error {
 	defer m.mu.Unlock()
 	m.pins[toolName] = hash
 	return nil
+}
+
+func (m *MemoryStore) PutPinIfAbsent(toolName, hash string) (string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if existing, found := m.pins[toolName]; found {
+		return existing, false, nil
+	}
+	m.pins[toolName] = hash
+	return hash, true, nil
 }
 
 func (m *MemoryStore) ListPins() (map[string]string, error) {
@@ -169,6 +182,24 @@ func (b *BoltStore) PutPin(toolName, hash string) error {
 	return b.db.Update(func(tx *bbolt.Tx) error {
 		return tx.Bucket(pinsBucket).Put([]byte(toolName), []byte(hash))
 	})
+}
+
+func (b *BoltStore) PutPinIfAbsent(toolName, hash string) (string, bool, error) {
+	var existing string
+	var inserted bool
+	err := b.db.Update(func(tx *bbolt.Tx) error {
+		bucket := tx.Bucket(pinsBucket)
+		if value := bucket.Get([]byte(toolName)); value != nil {
+			existing = string(value)
+			return nil
+		}
+		if err := bucket.Put([]byte(toolName), []byte(hash)); err != nil {
+			return err
+		}
+		existing, inserted = hash, true
+		return nil
+	})
+	return existing, inserted, err
 }
 
 func (b *BoltStore) ListPins() (map[string]string, error) {

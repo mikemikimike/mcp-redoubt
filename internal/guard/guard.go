@@ -33,8 +33,9 @@ type Engine struct {
 	audit    audit.Sink
 	opts     Options
 
-	mu      sync.RWMutex
-	catalog map[string]envelope.ToolDef
+	mu           sync.RWMutex
+	catalog      map[string]envelope.ToolDef
+	catalogEpoch uint64
 }
 
 // NewEngine wires the deterministic security pipeline around an upstream MCP client.
@@ -68,6 +69,7 @@ func NewEngine(
 // InvalidateCatalog drops cached tool definitions (typically triggered by notifications/tools/list_changed).
 func (e *Engine) InvalidateCatalog() {
 	e.mu.Lock()
+	e.catalogEpoch++
 	e.catalog = make(map[string]envelope.ToolDef)
 	e.mu.Unlock()
 }
@@ -75,6 +77,9 @@ func (e *Engine) InvalidateCatalog() {
 // ListTools retrieves upstream tools, scans for poisoning/budget violations, verifies pins, and caches clean defs.
 func (e *Engine) ListTools(ctx context.Context, session envelope.SessionContext) ([]envelope.ToolDef, error) {
 	start := time.Now()
+	e.mu.RLock()
+	epoch := e.catalogEpoch
+	e.mu.RUnlock()
 	tools, err := e.upstream.ListTools(ctx)
 	if err != nil {
 		e.record(audit.Event{
@@ -105,24 +110,33 @@ func (e *Engine) ListTools(ctx context.Context, session envelope.SessionContext)
 		return nil, fmt.Errorf("%w: %s", envelope.ErrToolBlocked, reason)
 	}
 
-	if _, err := e.verifier.VerifyCatalog(tools); err != nil {
+	// Upstream IO remains outside the lock. Pinning and publication share the
+	// epoch check so a superseded response cannot seed pins or restore the cache.
+	e.mu.Lock()
+	var verifyErr error
+	if epoch != e.catalogEpoch {
+		verifyErr = fmt.Errorf("%w: catalog changed during tools/list; retry", envelope.ErrSchemaDrift)
+	} else {
+		_, verifyErr = e.verifier.VerifyCatalog(tools)
+	}
+	if verifyErr != nil {
+		e.mu.Unlock()
 		e.record(audit.Event{
 			SessionID: session.SessionID,
 			Principal: session.Principal,
 			Transport: string(session.Transport),
 			Method:    "tools/list",
 			Decision:  audit.DecisionDeny,
-			Reason:    err.Error(),
+			Reason:    verifyErr.Error(),
 			LatencyMs: time.Since(start).Milliseconds(),
 		})
-		return nil, err
+		return nil, verifyErr
 	}
 
 	nextCatalog := make(map[string]envelope.ToolDef, len(tools))
 	for _, t := range tools {
 		nextCatalog[t.Name] = t
 	}
-	e.mu.Lock()
 	e.catalog = nextCatalog
 	e.mu.Unlock()
 
