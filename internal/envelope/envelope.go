@@ -53,14 +53,14 @@ type CallRequest struct {
 	Arguments json.RawMessage
 }
 
-// ContentBlock represents a simplified text content item for normalized responses.
-type ContentBlock struct {
-	Type string `json:"type"`
-	Text string `json:"text,omitempty"`
-}
+// ContentBlock retains an MCP content object's wire fields without coupling the
+// guard or its replay store to SDK types.
+type ContentBlock = json.RawMessage
 
 // CallResult represents a normalized tools/call outcome.
 type CallResult struct {
-	Content []ContentBlock `json:"content"`
-	IsError bool           `json:"isError,omitempty"`
+	Content           []ContentBlock  `json:"content"`
+	StructuredContent json.RawMessage `json:"structuredContent,omitempty"`
+	Meta              json.RawMessage `json:"_meta,omitempty"`
+	IsError           bool            `json:"isError,omitempty"`
 }

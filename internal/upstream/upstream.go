@@ -180,29 +180,15 @@ func (c *SDKClient) CallTool(ctx context.Context, name string, args json.RawMess
 		return nil, fmt.Errorf("%w: call tool %q: %v", envelope.ErrUpstreamFailure, name, err)
 	}
 
-	out := &envelope.CallResult{
-		IsError: res.IsError,
-		Content: make([]envelope.ContentBlock, 0, len(res.Content)),
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return nil, fmt.Errorf("%w: encode tool result: %v", envelope.ErrUpstreamFailure, err)
 	}
-	for _, item := range res.Content {
-		if tc, ok := item.(*mcp.TextContent); ok {
-			out.Content = append(out.Content, envelope.ContentBlock{
-				Type: "text",
-				Text: tc.Text,
-			})
-		} else {
-			b, err := json.Marshal(item)
-			if err != nil {
-				out.Content = append(out.Content, envelope.ContentBlock{Type: "text", Text: "[unserializable content]"})
-				continue
-			}
-			out.Content = append(out.Content, envelope.ContentBlock{
-				Type: "json",
-				Text: string(b),
-			})
-		}
+	var out envelope.CallResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, fmt.Errorf("%w: decode tool result: %v", envelope.ErrUpstreamFailure, err)
 	}
-	return out, nil
+	return &out, nil
 }
 
 // Close closes the underlying MCP client session cleanly.

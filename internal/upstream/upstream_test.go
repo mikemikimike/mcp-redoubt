@@ -115,7 +115,7 @@ func TestSDKClient_ListAndCallOverInMemoryTransport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CallTool() error: %v", err)
 	}
-	if res.IsError || len(res.Content) == 0 || res.Content[0].Text != "echo: redoubt" {
+	if res.IsError || len(res.Content) == 0 || string(res.Content[0]) != `{"type":"text","text":"echo: redoubt"}` {
 		t.Fatalf("unexpected CallTool result: %+v", res)
 	}
 }

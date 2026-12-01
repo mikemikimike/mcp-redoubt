@@ -179,14 +179,15 @@ func (p *ProxyServer) handleCallTool(ctx context.Context, req mcp.Request) (mcp.
 		}
 	}
 
-	content := make([]mcp.Content, 0, len(res.Content))
-	for _, block := range res.Content {
-		content = append(content, &mcp.TextContent{Text: block.Text})
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return nil, fmt.Errorf("%w: invalid tool result", envelope.ErrUpstreamFailure)
 	}
-	return &mcp.CallToolResult{
-		IsError: res.IsError,
-		Content: content,
-	}, nil
+	var result mcp.CallToolResult
+	if err := json.Unmarshal(raw, &result); err != nil {
+		return nil, fmt.Errorf("%w: invalid MCP content", envelope.ErrUpstreamFailure)
+	}
+	return &result, nil
 }
 
 func isGuardBlock(err error) bool {

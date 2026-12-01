@@ -30,7 +30,7 @@ func TestBreaker_BlocksOrReplaysDuplicatesAndRateLimits(t *testing.T) {
 			t.Fatalf("first AcquireAt() = (%v, %v, %v)", lease, replayed, err)
 		}
 
-		if cerr := lease.Complete(&envelope.CallResult{Content: []envelope.ContentBlock{{Type: "text", Text: "ok"}}}); cerr != nil {
+		if cerr := lease.Complete(&envelope.CallResult{Content: []envelope.ContentBlock{json.RawMessage(`{"type":"text","text":"ok"}`)}}); cerr != nil {
 			t.Fatalf("Complete() error: %v", cerr)
 		}
 
@@ -55,7 +55,7 @@ func TestBreaker_BlocksOrReplaysDuplicatesAndRateLimits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("AcquireAt() error: %v", err)
 		}
-		want := &envelope.CallResult{Content: []envelope.ContentBlock{{Type: "text", Text: "wrote x"}}}
+		want := &envelope.CallResult{Content: []envelope.ContentBlock{json.RawMessage(`{"type":"text","text":"wrote x"}`)}}
 		if cerr := lease.Complete(want); cerr != nil {
 			t.Fatalf("Complete() error: %v", cerr)
 		}
@@ -64,7 +64,7 @@ func TestBreaker_BlocksOrReplaysDuplicatesAndRateLimits(t *testing.T) {
 		if err != nil {
 			t.Fatalf("replay AcquireAt() error: %v", err)
 		}
-		if replayed == nil || len(replayed.Content) == 0 || replayed.Content[0].Text != "wrote x" {
+		if replayed == nil || len(replayed.Content) == 0 || string(replayed.Content[0]) != `{"type":"text","text":"wrote x"}` {
 			t.Fatalf("unexpected replayed result: %+v", replayed)
 		}
 	})
