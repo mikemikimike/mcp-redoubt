@@ -35,3 +35,14 @@ pin_mode: magic
 		t.Fatal("expected error for invalid pin_mode, got nil")
 	}
 }
+
+func TestParse_PrivateUpstreamRequiresExplicitOptIn(t *testing.T) {
+	t.Parallel()
+	if config.DefaultConfig().Upstream.AllowPrivateUpstream {
+		t.Fatal("private upstreams enabled by default")
+	}
+	cfg, err := config.Parse([]byte("upstream:\n  url: https://internal.example/mcp\n  allow_private_upstream: true\n"))
+	if err != nil || !cfg.Upstream.AllowPrivateUpstream {
+		t.Fatalf("explicit private upstream flag not loaded: %v", err)
+	}
+}

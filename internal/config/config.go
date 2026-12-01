@@ -56,12 +56,13 @@ type HTTPConfig struct {
 
 // UpstreamConfig configures the protected downstream MCP server.
 type UpstreamConfig struct {
-	Command         string            `yaml:"command"`
-	Args            []string          `yaml:"args"`
-	AllowedBinaries []string          `yaml:"allowed_binaries"`
-	URL             string            `yaml:"url"`
-	BearerTokenEnv  string            `yaml:"bearer_token_env"`
-	InjectEnv       map[string]string `yaml:"inject_env"`
+	AllowPrivateUpstream bool              `yaml:"allow_private_upstream"`
+	Command              string            `yaml:"command"`
+	Args                 []string          `yaml:"args"`
+	AllowedBinaries      []string          `yaml:"allowed_binaries"`
+	URL                  string            `yaml:"url"`
+	BearerTokenEnv       string            `yaml:"bearer_token_env"`
+	InjectEnv            map[string]string `yaml:"inject_env"`
 }
 
 // Config is the top-level declarative configuration for mcp-redoubt.

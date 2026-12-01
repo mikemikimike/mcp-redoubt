@@ -84,7 +84,8 @@ func ValidateCommand(spec CommandSpec) error {
 
 // SDKClient adapts modelcontextprotocol/go-sdk ClientSession to upstream.Client.
 type SDKClient struct {
-	session *mcp.ClientSession
+	session              *mcp.ClientSession
+	closeIdleConnections func()
 }
 
 // ConnectCommand validates spec, launches the subprocess without a shell, and connects over stdio.
@@ -207,6 +208,9 @@ func (c *SDKClient) CallTool(ctx context.Context, name string, args json.RawMess
 
 // Close closes the underlying MCP client session cleanly.
 func (c *SDKClient) Close() error {
+	if c.closeIdleConnections != nil {
+		defer c.closeIdleConnections()
+	}
 	if c.session == nil {
 		return nil
 	}

@@ -395,8 +395,9 @@ func connectUpstream(ctx context.Context, cfg config.Config, logger *slog.Logger
 			token = strings.TrimSpace(os.Getenv(cfg.Upstream.BearerTokenEnv))
 		}
 		return upstream.ConnectHTTP(ctx, upstream.HTTPConfig{
-			Endpoint:    cfg.Upstream.URL,
-			BearerToken: token,
+			AllowPrivateUpstream: cfg.Upstream.AllowPrivateUpstream,
+			Endpoint:             cfg.Upstream.URL,
+			BearerToken:          token,
 		}, opts)
 	}
 	return upstream.ConnectCommand(ctx, upstream.CommandSpec{
