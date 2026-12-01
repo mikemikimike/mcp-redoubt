@@ -31,7 +31,7 @@ func (benchUpstream) ListTools(context.Context) ([]envelope.ToolDef, error) {
 
 func (benchUpstream) CallTool(context.Context, string, json.RawMessage) (*envelope.CallResult, error) {
 	return &envelope.CallResult{
-		Content: []envelope.ContentBlock{{Type: "text", Text: "ok"}},
+		Content: []envelope.ContentBlock{json.RawMessage(`{"type":"text","text":"ok"}`)},
 	}, nil
 }
 

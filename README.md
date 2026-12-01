@@ -33,6 +33,13 @@ All transport adapters normalize requests into `internal/envelope` before passin
 | **Credential Leakage & Token Passthrough** | Scrubs configured environment secrets and common token patterns (`Bearer`, `sk-`, `ghp_`, `AKIA`) before writing audit JSONL or returning tool responses. Never forwards caller tokens upstream. |
 | **DNS Rebinding & Shell Injection** | Binds `127.0.0.1` by default, enforces an `Origin` allowlist + constant-time Bearer checks, and launches `stdio` subprocesses directly via `exec.CommandContext` (shell wrappers rejected). |
 
+Tool results preserve MCP text, image, audio, embedded-resource and resource-link
+content, annotations, and structured results, including cached replays. Redaction
+scrubs textual metadata, nested structured strings, tool descriptions and schemas,
+and client-facing errors; image, audio and resource-blob bytes are passed through
+without decoding or rewriting their binary contents. Schema pinning and policy
+checks continue to use the original upstream definitions.
+
 ## Quickstart
 
 Build the static binary (`CGO_ENABLED=0`):

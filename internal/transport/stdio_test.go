@@ -58,7 +58,7 @@ func TestCommandTransport_RealStdioSubprocessRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CallTool() error: %v", err)
 	}
-	if len(res.Content) == 0 || res.Content[0].Text != "echo: stdio-ok" {
+	if len(res.Content) == 0 || string(res.Content[0]) != `{"type":"text","text":"echo: stdio-ok"}` {
 		t.Fatalf("unexpected stdio CallTool result: %+v", res)
 	}
 }

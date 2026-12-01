@@ -75,7 +75,8 @@ func (e *Engine) InvalidateCatalog() {
 }
 
 // ListTools retrieves upstream tools, scans for poisoning/budget violations, verifies pins, and caches clean defs.
-func (e *Engine) ListTools(ctx context.Context, session envelope.SessionContext) ([]envelope.ToolDef, error) {
+func (e *Engine) ListTools(ctx context.Context, session envelope.SessionContext) (defs []envelope.ToolDef, err error) {
+	defer func() { err = e.redactor.Error(err) }()
 	start := time.Now()
 	e.mu.RLock()
 	epoch := e.catalogEpoch
@@ -110,6 +111,34 @@ func (e *Engine) ListTools(ctx context.Context, session envelope.SessionContext)
 		return nil, fmt.Errorf("%w: %s", envelope.ErrToolBlocked, reason)
 	}
 
+	// Sanitize the outward copy before taking the lock. Only the original
+	// definitions are pinned and published to the internal catalog.
+	denyRedaction := func(reason string) {
+		e.record(audit.Event{
+			SessionID: session.SessionID,
+			Principal: session.Principal,
+			Transport: string(session.Transport),
+			Method:    "tools/list",
+			Decision:  audit.DecisionDeny,
+			Reason:    reason,
+			LatencyMs: time.Since(start).Milliseconds(),
+		})
+	}
+	defs = make([]envelope.ToolDef, len(tools))
+	for i, tool := range tools {
+		if e.redactor.String(tool.Name) != tool.Name {
+			denyRedaction("tool name contains a secret")
+			return nil, fmt.Errorf("%w: tool name contains a secret", envelope.ErrToolBlocked)
+		}
+		tool.Description = e.redactor.String(tool.Description)
+		tool.InputSchema, err = e.redactor.JSON(tool.InputSchema)
+		if err != nil {
+			denyRedaction("failed to redact tool schema")
+			return nil, fmt.Errorf("%w: redact tool schema: %v", envelope.ErrToolBlocked, err)
+		}
+		defs[i] = tool
+	}
+
 	// Upstream IO remains outside the lock. Pinning and publication share the
 	// epoch check so a superseded response cannot seed pins or restore the cache.
 	e.mu.Lock()
@@ -134,12 +163,11 @@ func (e *Engine) ListTools(ctx context.Context, session envelope.SessionContext)
 	}
 
 	nextCatalog := make(map[string]envelope.ToolDef, len(tools))
-	for _, t := range tools {
-		nextCatalog[t.Name] = t
+	for _, tool := range tools {
+		nextCatalog[tool.Name] = tool
 	}
 	e.catalog = nextCatalog
 	e.mu.Unlock()
-
 	e.record(audit.Event{
 		SessionID: session.SessionID,
 		Principal: session.Principal,
@@ -149,11 +177,12 @@ func (e *Engine) ListTools(ctx context.Context, session envelope.SessionContext)
 		Reason:    fmt.Sprintf("verified %d tool(s)", len(tools)),
 		LatencyMs: time.Since(start).Milliseconds(),
 	})
-	return tools, nil
+	return defs, nil
 }
 
 // CallTool enforces pin verification, fail-closed policy, rate limiting, idempotency, and response redaction.
-func (e *Engine) CallTool(ctx context.Context, req envelope.CallRequest) (*envelope.CallResult, error) {
+func (e *Engine) CallTool(ctx context.Context, req envelope.CallRequest) (result *envelope.CallResult, err error) {
+	defer func() { err = e.redactor.Error(err) }()
 	start := time.Now()
 	argsHash, err := pin.HashArgs(req.Arguments)
 	if err != nil {
@@ -201,7 +230,11 @@ func (e *Engine) CallTool(ctx context.Context, req envelope.CallRequest) (*envel
 			return nil, err
 		}
 		if replayed != nil {
-			safe := e.redactor.Result(replayed)
+			safe, redactErr := e.redactor.Result(replayed)
+			if redactErr != nil {
+				e.recordCall(req, argsHash, audit.DecisionDeny, "failed to redact cached result", start)
+				return nil, fmt.Errorf("%w: redact cached result: %v", envelope.ErrUpstreamFailure, redactErr)
+			}
 			e.recordCall(req, argsHash, audit.DecisionReplay, "idempotent cached replay", start)
 			return safe, nil
 		}
@@ -216,7 +249,14 @@ func (e *Engine) CallTool(ctx context.Context, req envelope.CallRequest) (*envel
 		return nil, err
 	}
 
-	safeRes := e.redactor.Result(res)
+	safeRes, err := e.redactor.Result(res)
+	if err != nil {
+		if lease != nil {
+			_ = lease.Release()
+		}
+		e.recordCall(req, argsHash, audit.DecisionDeny, "failed to redact result", start)
+		return nil, fmt.Errorf("%w: redact result: %v", envelope.ErrUpstreamFailure, err)
+	}
 	if lease != nil {
 		_ = lease.Complete(safeRes)
 	}
