@@ -7,8 +7,6 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/Oscarbol09/mcp-redoubt/internal/envelope"
@@ -54,32 +52,8 @@ type Client interface {
 
 // ValidateCommand rejects empty commands, shell wrappers, and binaries outside an allowlist.
 func ValidateCommand(spec CommandSpec) error {
-	trimmed := strings.TrimSpace(spec.Binary)
-	if trimmed == "" {
-		return fmt.Errorf("%w: empty binary", envelope.ErrInvalidCommand)
-	}
-
-	normalized := strings.ReplaceAll(trimmed, "\\", "/")
-	base := strings.ToLower(filepath.Base(normalized))
-	if _, forbidden := forbiddenShellBinaries[base]; forbidden {
-		return fmt.Errorf("%w: shell wrapper %q is not permitted", envelope.ErrInvalidCommand, base)
-	}
-
-	if len(spec.AllowedBinaries) > 0 {
-		allowed := false
-		for _, candidate := range spec.AllowedBinaries {
-			candNorm := strings.ToLower(filepath.Base(strings.ReplaceAll(strings.TrimSpace(candidate), "\\", "/")))
-			if trimmed == candidate || base == candNorm {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return fmt.Errorf("%w: binary %q is not in allowlist", envelope.ErrInvalidCommand, spec.Binary)
-		}
-	}
-
-	return nil
+	_, err := prepareCommand(spec)
+	return err
 }
 
 // SDKClient adapts modelcontextprotocol/go-sdk ClientSession to upstream.Client.
@@ -89,18 +63,16 @@ type SDKClient struct {
 
 // ConnectCommand validates spec, launches the subprocess without a shell, and connects over stdio.
 func ConnectCommand(ctx context.Context, spec CommandSpec, opts Options) (*SDKClient, error) {
-	if err := ValidateCommand(spec); err != nil {
+	binary, err := prepareCommand(spec)
+	if err != nil {
 		return nil, err
 	}
-
-	cmd := exec.CommandContext(ctx, spec.Binary, spec.Args...)
-	if len(spec.Env) > 0 {
-		env := os.Environ()
-		for k, v := range spec.Env {
-			env = append(env, k+"="+v)
-		}
-		cmd.Env = env
+	env, err := commandEnvironment(os.Environ(), spec.Env)
+	if err != nil {
+		return nil, err
 	}
+	cmd := exec.CommandContext(ctx, binary, spec.Args...)
+	cmd.Env = env
 
 	transport := &mcp.CommandTransport{
 		Command:           cmd,

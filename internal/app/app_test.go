@@ -3,6 +3,7 @@ package app_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Oscarbol09/mcp-redoubt/internal/app"
 	"github.com/Oscarbol09/mcp-redoubt/internal/audit"
+	"github.com/Oscarbol09/mcp-redoubt/internal/envelope"
 )
 
 func TestRun_VersionDoctorAndAuditCLI(t *testing.T) {
@@ -62,6 +64,23 @@ rules:
 	out := errBuf.String()
 	if strings.Contains(out, "echo") || !strings.Contains(out, "delete_note") {
 		t.Fatalf("expected only denied event in audit output, got: %q", out)
+	}
+}
+
+func TestDoctor_RejectsUnsafeInjectedEnvironment(t *testing.T) {
+	t.Parallel()
+	configPath := filepath.Join(t.TempDir(), "redoubt.yaml")
+	config := "upstream:\n  command: my-mcp-bin\n  inject_env:\n    NODE_OPTIONS: synthetic-secret-value\n"
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	err := app.Run(t.Context(), []string{"doctor", "--config", configPath}, &output)
+	if !errors.Is(err, envelope.ErrInvalidCommand) {
+		t.Fatalf("doctor accepted unsafe environment: %v", err)
+	}
+	if strings.Contains(err.Error(), "synthetic-secret-value") || strings.Contains(output.String(), "synthetic-secret-value") {
+		t.Fatal("doctor exposed an injected value")
 	}
 }
 

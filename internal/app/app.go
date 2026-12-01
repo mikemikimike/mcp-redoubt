@@ -266,6 +266,7 @@ func runDoctor(args []string, stderr io.Writer) error {
 		if err := upstream.ValidateCommand(upstream.CommandSpec{
 			Binary:          cfg.Upstream.Command,
 			Args:            cfg.Upstream.Args,
+			Env:             cfg.Upstream.InjectEnv,
 			AllowedBinaries: cfg.Upstream.AllowedBinaries,
 		}); err != nil {
 			return err
