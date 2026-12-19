@@ -96,6 +96,9 @@ func NewVerifier(st store.Store, mode Mode) *Verifier {
 
 // PinAll computes and persists canonical hashes for all supplied tools.
 func (v *Verifier) PinAll(tools []envelope.ToolDef) error {
+	if err := envelope.ValidateToolNames(tools); err != nil {
+		return fmt.Errorf("%w: %v", envelope.ErrSchemaDrift, err)
+	}
 	for _, def := range tools {
 		h, err := HashTool(def)
 		if err != nil {
@@ -110,20 +113,21 @@ func (v *Verifier) PinAll(tools []envelope.ToolDef) error {
 
 // VerifyTool checks a single tool against the pinned baseline and fails closed on drift.
 func (v *Verifier) VerifyTool(def envelope.ToolDef) error {
+	if err := envelope.ValidateToolNames([]envelope.ToolDef{def}); err != nil {
+		return fmt.Errorf("%w: %v", envelope.ErrSchemaDrift, err)
+	}
 	actual, err := HashTool(def)
 	if err != nil {
 		return fmt.Errorf("%w: %v", envelope.ErrSchemaDrift, err)
 	}
 
-	expected, ok, err := v.store.GetPin(def.Name)
+	expected, ok, err := v.observePin(def.Name, actual)
 	if err != nil {
 		return fmt.Errorf("lookup pin for %q: %w", def.Name, err)
 	}
 
 	if !ok {
 		switch v.mode {
-		case ModeTOFU:
-			return v.store.PutPin(def.Name, actual)
 		case ModeAudit:
 			return nil
 		default:
@@ -143,23 +147,20 @@ func (v *Verifier) VerifyTool(def envelope.ToolDef) error {
 
 // VerifyCatalog verifies every tool in a tools/list response and reports drift findings.
 func (v *Verifier) VerifyCatalog(tools []envelope.ToolDef) ([]DriftFinding, error) {
+	if err := envelope.ValidateToolNames(tools); err != nil {
+		return nil, fmt.Errorf("%w: %v", envelope.ErrSchemaDrift, err)
+	}
 	var findings []DriftFinding
 	for _, def := range tools {
 		actual, err := HashTool(def)
 		if err != nil {
 			return findings, fmt.Errorf("%w: %v", envelope.ErrSchemaDrift, err)
 		}
-		expected, ok, err := v.store.GetPin(def.Name)
+		expected, ok, err := v.observePin(def.Name, actual)
 		if err != nil {
 			return findings, err
 		}
 		if !ok {
-			if v.mode == ModeTOFU {
-				if err := v.store.PutPin(def.Name, actual); err != nil {
-					return findings, err
-				}
-				continue
-			}
 			findings = append(findings, DriftFinding{
 				ToolName:   def.Name,
 				ActualHash: actual,
@@ -179,4 +180,14 @@ func (v *Verifier) VerifyCatalog(tools []envelope.ToolDef) ([]DriftFinding, erro
 		return findings, fmt.Errorf("%w: %d tool(s) failed schema pin verification", envelope.ErrSchemaDrift, len(findings))
 	}
 	return findings, nil
+}
+
+// TOFU observation must choose the winner in the store, not in a verifier-local
+// lock: distinct verifiers can share the same persistent pin baseline.
+func (v *Verifier) observePin(name, actual string) (string, bool, error) {
+	if v.mode == ModeTOFU {
+		expected, _, err := v.store.PutPinIfAbsent(name, actual)
+		return expected, err == nil, err
+	}
+	return v.store.GetPin(name)
 }

@@ -3,7 +3,7 @@ package policy
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
+	"path"
 
 	"cel.dev/cel-go/cel"
 	"github.com/Oscarbol09/mcp-redoubt/internal/config"
@@ -43,6 +43,11 @@ func NewEvaluator(rules []config.RuleConfig) (*Evaluator, error) {
 
 	compiled := make([]compiledRule, 0, len(rules))
 	for _, r := range rules {
+		for j, pat := range r.Tools {
+			if err := validateToolPattern(pat); err != nil {
+				return nil, fmt.Errorf("rule %q tools[%d]: %w", r.Name, j, err)
+			}
+		}
 		cr := compiledRule{cfg: r}
 		if r.When != "" {
 			ast, iss := env.Compile(r.When)
@@ -70,13 +75,24 @@ func (e *Evaluator) Evaluate(req envelope.CallRequest, def envelope.ToolDef) Dec
 
 	argsMap := map[string]any{}
 	if len(req.Arguments) > 0 {
-		if err := json.Unmarshal(req.Arguments, &argsMap); err != nil {
+		var decoded any
+		if err := json.Unmarshal(req.Arguments, &decoded); err != nil {
 			return Decision{
 				Allowed: false,
 				Risk:    inferredRisk,
 				Reason:  fmt.Sprintf("invalid JSON object arguments: %v", err),
 			}
 		}
+		obj, ok := decoded.(map[string]any)
+		if !ok {
+			// JSON null unmarshals into a nil map without error, so the type is checked explicitly.
+			return Decision{
+				Allowed: false,
+				Risk:    inferredRisk,
+				Reason:  "invalid JSON object arguments: arguments must be a JSON object",
+			}
+		}
+		argsMap = obj
 	}
 
 	for _, r := range e.rules {
@@ -84,10 +100,7 @@ func (e *Evaluator) Evaluate(req envelope.CallRequest, def envelope.ToolDef) Dec
 			continue
 		}
 
-		risk := inferredRisk
-		if r.cfg.Risk != "" {
-			risk = r.cfg.Risk
-		}
+		risk := maxRisk(inferredRisk, r.cfg.Risk)
 
 		if r.program != nil {
 			vars := map[string]any{
@@ -147,14 +160,48 @@ func inferRisk(def envelope.ToolDef) config.RiskLevel {
 	return config.RiskWrite
 }
 
+// maxRisk returns the more severe of the inferred and rule-declared risk, so a rule can
+// escalate but never downgrade a tool's annotated risk. An empty declared risk keeps inferred.
+func maxRisk(inferred, declared config.RiskLevel) config.RiskLevel {
+	if riskRank(declared) > riskRank(inferred) {
+		return declared
+	}
+	return inferred
+}
+
+func riskRank(r config.RiskLevel) int {
+	switch r {
+	case config.RiskRead:
+		return 1
+	case config.RiskWrite:
+		return 2
+	case config.RiskDestructive:
+		return 3
+	default:
+		return 0
+	}
+}
+
 func matchesAny(name string, patterns []string) bool {
 	for _, pat := range patterns {
 		if pat == "*" || pat == name {
 			return true
 		}
-		if ok, err := filepath.Match(pat, name); err == nil && ok {
+		// path.Match is OS-independent (/ is the only separator), so namespaced
+		// tool names like "github/create_issue" match consistently on all platforms.
+		if ok, err := path.Match(pat, name); err == nil && ok {
 			return true
 		}
 	}
 	return false
+}
+
+func validateToolPattern(pat string) error {
+	if pat == "" {
+		return fmt.Errorf("tool pattern must not be empty")
+	}
+	if _, err := path.Match(pat, ""); err != nil {
+		return fmt.Errorf("invalid tool glob pattern %q: %w", pat, err)
+	}
+	return nil
 }

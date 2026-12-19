@@ -21,6 +21,9 @@ func TestValidateEndpointURL_EnforcesHTTPSAndNoUserinfo(t *testing.T) {
 		{name: "embedded userinfo rejected", raw: "https://user:pass@mcp.example.com/mcp", wantErr: true},
 		{name: "unsupported scheme rejected", raw: "ftp://mcp.example.com/mcp", wantErr: true},
 		{name: "missing host rejected", raw: "https:///mcp", wantErr: true},
+		{name: "empty hostname rejected", raw: "https://:443/mcp", wantErr: true},
+		{name: "mapped address rejected", raw: "https://[::ffff:127.0.0.1]/mcp", wantErr: true},
+		{name: "scoped address rejected", raw: "https://[fe80::1%25eth0]/mcp", wantErr: true},
 	}
 
 	for _, tc := range tests {

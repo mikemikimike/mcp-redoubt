@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/Oscarbol09/mcp-redoubt/internal/buildinfo"
 	"github.com/Oscarbol09/mcp-redoubt/internal/envelope"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -47,7 +48,7 @@ func NewProxyServer(guard GuardHandler, opts Options) *ProxyServer {
 
 	s := mcp.NewServer(&mcp.Implementation{
 		Name:    "mcp-redoubt",
-		Version: "0.1.0",
+		Version: buildinfo.Version,
 	}, &mcp.ServerOptions{
 		Logger: opts.Logger,
 		Capabilities: &mcp.ServerCapabilities{

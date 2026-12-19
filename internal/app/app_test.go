@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,8 +23,9 @@ func TestRun_VersionDoctorAndAuditCLI(t *testing.T) {
 	if err := app.Run(context.Background(), []string{"version"}, &errBuf); err != nil {
 		t.Fatalf("version command failed: %v", err)
 	}
-	if !strings.Contains(errBuf.String(), "mcp-redoubt") {
-		t.Fatalf("unexpected version output: %q", errBuf.String())
+	versionOut := errBuf.String()
+	if !strings.Contains(versionOut, "mcp-redoubt") || !strings.Contains(versionOut, app.Version) {
+		t.Fatalf("unexpected version output: %q (want app.Version=%q)", versionOut, app.Version)
 	}
 
 	dir := t.TempDir()
@@ -98,6 +100,137 @@ func TestDoctor_AllowsConfiguredBinaryUnavailableLocally(t *testing.T) {
 	}
 	if !strings.Contains(output.String(), "doctor ok") {
 		t.Fatalf("unexpected doctor output: %q", output.String())
+	}
+}
+
+func TestRun_AuditWarnsOnMalformedJSONL(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	auditFile := filepath.Join(dir, "audit.jsonl")
+	content := "" +
+		`{"ts":"2026-01-01T00:00:00Z","trace_id":"","session_id":"","transport":"stdio","method":"tools/call","tool_name":"echo","decision":"allow","latency_ms":0}` + "\n" +
+		"not-json\n" +
+		`{"ts":"2026-01-01T00:00:01Z","trace_id":"","session_id":"","transport":"stdio","method":"tools/call","tool_name":"delete_note","decision":"deny","reason":"blocked","latency_ms":0}` + "\n"
+	if err := os.WriteFile(auditFile, []byte(content), 0o600); err != nil {
+		t.Fatalf("write audit file: %v", err)
+	}
+
+	var errBuf bytes.Buffer
+	if err := app.Run(context.Background(), []string{"audit", "--file", auditFile}, &errBuf); err != nil {
+		t.Fatalf("audit command failed: %v", err)
+	}
+	out := errBuf.String()
+	if !strings.Contains(out, "echo") || !strings.Contains(out, "delete_note") {
+		t.Fatalf("expected valid events in output, got: %q", out)
+	}
+	if !strings.Contains(out, "warning: skipped 1 malformed JSONL line(s)") {
+		t.Fatalf("expected malformed-line warning, got: %q", out)
+	}
+}
+
+func TestRun_AuditStrictFailsOnMalformedJSONL(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	auditFile := filepath.Join(dir, "audit.jsonl")
+	content := "" +
+		`{"ts":"2026-01-01T00:00:00Z","trace_id":"","session_id":"","transport":"stdio","method":"tools/call","tool_name":"echo","decision":"allow","latency_ms":0}` + "\n" +
+		"{broken\n"
+	if err := os.WriteFile(auditFile, []byte(content), 0o600); err != nil {
+		t.Fatalf("write audit file: %v", err)
+	}
+
+	var errBuf bytes.Buffer
+	err := app.Run(context.Background(), []string{"audit", "--file", auditFile, "--strict"}, &errBuf)
+	if err == nil {
+		t.Fatal("expected --strict audit to fail on malformed JSONL, got nil")
+	}
+	if !strings.Contains(err.Error(), "--strict") {
+		t.Fatalf("expected --strict in error, got: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "warning: skipped 1 malformed JSONL line(s)") {
+		t.Fatalf("expected warning before failure, got: %q", errBuf.String())
+	}
+}
+
+func TestRun_AuditConfigUsesAuditLogPath(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	auditDir := filepath.Join(dir, ".redoubt")
+	if err := os.MkdirAll(auditDir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	auditFile := filepath.Join(auditDir, "audit.jsonl")
+	sink := audit.NewJSONLSink(mustCreateFile(t, auditFile), nil)
+	_ = sink.Record(audit.Event{Timestamp: time.Now().UTC(), Method: "tools/call", ToolName: "from_config", Decision: audit.DecisionDeny, Reason: "blocked"})
+
+	cfgFile := filepath.Join(dir, "redoubt.yaml")
+	cfgContent := fmt.Sprintf(`
+pin_mode: enforce
+audit_log_path: %s
+max_tools: 15
+upstream:
+  command: my-mcp-bin
+  allowed_binaries: ["my-mcp-bin"]
+rules:
+  - name: allow-read
+    tools: ["read_*"]
+    risk: read
+    effect: allow
+`, filepath.ToSlash(auditFile))
+	if err := os.WriteFile(cfgFile, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	var errBuf bytes.Buffer
+	if err := app.Run(context.Background(), []string{"audit", "--config", cfgFile}, &errBuf); err != nil {
+		t.Fatalf("audit --config failed: %v", err)
+	}
+	if !strings.Contains(errBuf.String(), "from_config") {
+		t.Fatalf("expected event from config audit_log_path, got: %q", errBuf.String())
+	}
+}
+
+func TestRun_AuditExplicitFileOverridesConfig(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfgAudit := filepath.Join(dir, "from-config.jsonl")
+	explicitAudit := filepath.Join(dir, "explicit.jsonl")
+	_ = audit.NewJSONLSink(mustCreateFile(t, cfgAudit), nil).Record(audit.Event{
+		Timestamp: time.Now().UTC(), Method: "tools/call", ToolName: "config_only", Decision: audit.DecisionDeny, Reason: "blocked",
+	})
+	_ = audit.NewJSONLSink(mustCreateFile(t, explicitAudit), nil).Record(audit.Event{
+		Timestamp: time.Now().UTC(), Method: "tools/call", ToolName: "explicit_only", Decision: audit.DecisionDeny, Reason: "blocked",
+	})
+
+	cfgFile := filepath.Join(dir, "redoubt.yaml")
+	cfgContent := fmt.Sprintf(`
+pin_mode: enforce
+audit_log_path: %s
+max_tools: 15
+upstream:
+  command: my-mcp-bin
+  allowed_binaries: ["my-mcp-bin"]
+rules:
+  - name: allow-read
+    tools: ["read_*"]
+    risk: read
+    effect: allow
+`, filepath.ToSlash(cfgAudit))
+	if err := os.WriteFile(cfgFile, []byte(cfgContent), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	var errBuf bytes.Buffer
+	if err := app.Run(context.Background(), []string{"audit", "--config", cfgFile, "--file", explicitAudit}, &errBuf); err != nil {
+		t.Fatalf("audit command failed: %v", err)
+	}
+	out := errBuf.String()
+	if strings.Contains(out, "config_only") || !strings.Contains(out, "explicit_only") {
+		t.Fatalf("expected --file to win over --config, got: %q", out)
 	}
 }
 

@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -56,12 +57,13 @@ type HTTPConfig struct {
 
 // UpstreamConfig configures the protected downstream MCP server.
 type UpstreamConfig struct {
-	Command         string            `yaml:"command"`
-	Args            []string          `yaml:"args"`
-	AllowedBinaries []string          `yaml:"allowed_binaries"`
-	URL             string            `yaml:"url"`
-	BearerTokenEnv  string            `yaml:"bearer_token_env"`
-	InjectEnv       map[string]string `yaml:"inject_env"`
+	AllowPrivateUpstream bool              `yaml:"allow_private_upstream"`
+	Command              string            `yaml:"command"`
+	Args                 []string          `yaml:"args"`
+	AllowedBinaries      []string          `yaml:"allowed_binaries"`
+	URL                  string            `yaml:"url"`
+	BearerTokenEnv       string            `yaml:"bearer_token_env"`
+	InjectEnv            map[string]string `yaml:"inject_env"`
 }
 
 // Config is the top-level declarative configuration for mcp-redoubt.
@@ -129,8 +131,8 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("invalid pin_mode %q (want enforce|tofu|audit)", c.PinMode)
 	}
-	if c.MaxTools < 0 {
-		return fmt.Errorf("max_tools must be >= 0")
+	if c.MaxTools <= 0 {
+		return fmt.Errorf("max_tools must be > 0 (0 would disable the catalog budget check)")
 	}
 	if c.MaxPayloadBytes <= 0 {
 		return fmt.Errorf("max_payload_bytes must be > 0")
@@ -155,12 +157,28 @@ func (c Config) Validate() error {
 		if len(r.Tools) == 0 {
 			return fmt.Errorf("rules[%d] (%s) must declare at least one tool pattern", i, r.Name)
 		}
+		for j, pat := range r.Tools {
+			if err := validateToolPattern(pat); err != nil {
+				return fmt.Errorf("rules[%d] (%s) tools[%d]: %w", i, r.Name, j, err)
+			}
+		}
 		if r.Effect != EffectAllow && r.Effect != EffectDeny {
 			return fmt.Errorf("rules[%d] (%s) invalid effect %q", i, r.Name, r.Effect)
 		}
 		if r.Risk != "" && r.Risk != RiskRead && r.Risk != RiskWrite && r.Risk != RiskDestructive {
 			return fmt.Errorf("rules[%d] (%s) invalid risk %q", i, r.Name, r.Risk)
 		}
+	}
+	return nil
+}
+
+// validateToolPattern rejects empty or malformed path.Match globs at config load.
+func validateToolPattern(pat string) error {
+	if pat == "" {
+		return fmt.Errorf("tool pattern must not be empty")
+	}
+	if _, err := path.Match(pat, ""); err != nil {
+		return fmt.Errorf("invalid tool glob pattern %q: %w", pat, err)
 	}
 	return nil
 }

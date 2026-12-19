@@ -2,7 +2,9 @@ package store_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,6 +58,51 @@ func TestStores_ContractParity(t *testing.T) {
 			all, err := s.ListPins()
 			if err != nil || len(all) != 1 || all["echo"] != "sha256:abc123" {
 				t.Fatalf("ListPins() = (%v, %v), want 1 entry", all, err)
+			}
+
+			// Competing first observations must all see one immutable winner.
+			type observation struct {
+				hash     string
+				inserted bool
+				err      error
+			}
+			start := make(chan struct{})
+			results := make(chan observation, 32)
+			var workers sync.WaitGroup
+			for i := range 32 {
+				workers.Go(func() {
+					<-start
+					hash, inserted, observeErr := s.PutPinIfAbsent("contended", fmt.Sprintf("sha256:%d", i))
+					results <- observation{hash, inserted, observeErr}
+				})
+			}
+			close(start)
+			workers.Wait()
+			close(results)
+			winner, found, err := s.GetPin("contended")
+			if err != nil || !found {
+				t.Fatalf("missing winning pin: %v", err)
+			}
+			insertions := 0
+			for result := range results {
+				if result.err != nil || result.hash != winner {
+					t.Errorf("observation=%+v, want hash %s", result, winner)
+				}
+				if result.inserted {
+					insertions++
+				}
+			}
+			if insertions != 1 {
+				t.Fatalf("insertions=%d, want1", insertions)
+			}
+			if hash, inserted, retryErr := s.PutPinIfAbsent("contended", winner); retryErr != nil || inserted || hash != winner {
+				t.Fatalf("identical retry: hash=%s inserted=%v err=%v", hash, inserted, retryErr)
+			}
+			if deleteErr := s.DeletePin("contended"); deleteErr != nil {
+				t.Fatal(deleteErr)
+			}
+			if hash, inserted, replaceErr := s.PutPinIfAbsent("contended", "sha256:replacement"); replaceErr != nil || !inserted || hash != "sha256:replacement" {
+				t.Fatalf("re-pin after delete: hash=%s inserted=%v err=%v", hash, inserted, replaceErr)
 			}
 
 			// Idempotency lifecycle: reserve -> in-flight duplicate -> complete -> replay -> expire

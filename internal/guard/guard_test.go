@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,10 +39,10 @@ func TestGuardEndToEnd_PolicyIdempotencyRugPullAndRedaction(t *testing.T) {
 		upErr <- h.Server.Run(ctx, upServerT)
 	}()
 
-	var engine *guard.Engine
+	var engineTarget atomic.Pointer[guard.Engine]
 	upClient, err := upstream.ConnectTransport(ctx, upClientT, upstream.Options{
 		OnToolsChanged: func() {
-			if engine != nil {
+			if engine := engineTarget.Load(); engine != nil {
 				engine.InvalidateCatalog()
 			}
 		},
@@ -73,10 +74,11 @@ func TestGuardEndToEnd_PolicyIdempotencyRugPullAndRedaction(t *testing.T) {
 		Burst:             50,
 	})
 
-	engine = guard.NewEngine(upClient, verifier, eval, breaker, redactor, auditSink, guard.Options{
+	engine := guard.NewEngine(upClient, verifier, eval, breaker, redactor, auditSink, guard.Options{
 		MaxTools:           10,
 		IdempotencyApplyTo: "mutations",
 	})
+	engineTarget.Store(engine)
 
 	proxy := transport.NewProxyServer(engine, transport.Options{
 		TransportType: envelope.TransportInMemory,
